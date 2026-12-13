@@ -4,6 +4,8 @@
     "typescript": "7.1.1-rc"
   },
   "scripts": {
+    "build": "node src/cli.mjs examples/users.ts --out generated",
+    "test": "node --test --test-concurrency=1",
     "poc:analyze": "node poc/analyze.mjs",
     "poc:query": "node poc/query.mts",
     "poc:generate": "node poc/generate.mjs"

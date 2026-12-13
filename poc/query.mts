@@ -23,10 +23,15 @@ const db = new Kysely<Database>({
   },
 })
 
-const minAge = 18
-const users = db
-  .selectFrom('users')
-  .select(['id', 'name'])
-  .where('age', '>', minAge)
+function findUsers(minAge: number, pageSize: number, pageOffset: number) {
+  return db
+    .selectFrom('users')
+    .select(['id', 'name'])
+    .where('age', '>', minAge)
+    .orderBy('id', 'asc')
+    .limit(pageSize)
+    .offset(pageOffset)
+}
 
-console.log(JSON.stringify({ sql: users.compile().sql, parameters: users.compile().parameters }))
+const compiled = findUsers(18, 25, 0).compile()
+console.log(JSON.stringify({ sql: compiled.sql, parameters: compiled.parameters }))

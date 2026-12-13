@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node src/cli.mjs examples/users.ts --out generated",
     "test": "node --test --test-concurrency=1",
+    "test:postgres": "node scripts/postgres-integration.mjs",
     "poc:analyze": "node poc/analyze.mjs",
     "poc:query": "node poc/query.mts",
     "poc:generate": "node poc/generate.mjs"

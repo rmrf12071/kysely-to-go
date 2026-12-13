@@ -18,6 +18,19 @@ export function parseArgs(args) {
   return options
 }
 
+export function generatedFileNames(inputFile, compiled) {
+  const names = new Map()
+  return compiled.map((item) => {
+    const fileName = `${basename(inputFile).replace(/\.[^.]+$/, '')}_${pascalCase(item.query.name)}.go`.toLowerCase()
+    const previous = names.get(fileName)
+    if (previous) {
+      throw new Error(`functions '${previous}' and '${item.query.name}' produce colliding Go output file names`)
+    }
+    names.set(fileName, item.query.name)
+    return { item, fileName }
+  })
+}
+
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
@@ -26,10 +39,10 @@ async function main() {
     return
   }
   const compiled = compileFile(options.input, { packageName: options.packageName })
+  const generated = generatedFileNames(options.input, compiled)
   const outDir = resolve(options.output)
   await mkdir(outDir, { recursive: true })
-  for (const item of compiled) {
-    const fileName = `${basename(options.input).replace(/\.[^.]+$/, '')}_${pascalCase(item.query.name)}.go`.toLowerCase()
+  for (const { item, fileName } of generated) {
     await writeFile(join(outDir, fileName), item.code)
     console.log(`${item.query.name}: ${item.sql}`)
     console.log(`wrote ${join(outDir, fileName)}`)

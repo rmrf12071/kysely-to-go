@@ -19,5 +19,6 @@ function run(command, args, options = {}) {
 }
 
 run(process.execPath, ['src/cli.mjs', 'examples/users.ts', '--out', integrationDir, '--package', 'main'])
+run(process.execPath, ['src/cli.mjs', 'examples/users-filter.ts', '--out', integrationDir, '--package', 'main'])
 run(gofmt, ['-w', integrationDir])
 run(go, ['test', '-count=1', '-v', './...'], { cwd: integrationDir })

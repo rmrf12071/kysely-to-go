@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { API, ModuleKind, ModuleResolutionKind, ScriptTarget } from 'typescript/sync'
 import { SyntaxKind as K } from 'typescript/ast'
-import { CompileError, goType, pascalCase, validateGoPackageName } from './ir.mjs'
+import { CompileError, goType, pascalCase, validateGoPackageName, validateGoQueryParameterNames } from './ir.mjs'
 import { generateSQL } from './sql-generator.mjs'
 import { generateGo } from './go-generator.mjs'
 
@@ -38,6 +38,7 @@ function callChain(expression, source, file) {
 }
 
 function literalValue(node, source) {
+  // Phase 1 intentionally excludes arithmetic and function calls from its value expression grammar.
   if (node.kind === K.StringLiteral || node.kind === K.NoSubstitutionTemplateLiteral) {
     return { kind: 'literal', value: node.text, type: 'string', node }
   }
@@ -50,33 +51,92 @@ function literalValue(node, source) {
   throw new CompileError(`unsupported value expression '${text(node, source)}'`, source.fileName, node)
 }
 
-function expressionFrom(node, source, checker, file) {
+function inputStructFields(param, checker, project, file) {
+  const properties = checker.getPropertiesOfType(checker.getTypeAtLocation(param.name))
+  if (!properties.length) return undefined
+  const declarations = properties.map((property) => {
+    const declaration = [property.valueDeclaration, ...(property.declarations ?? [])]
+      .map((handle) => handle?.resolve ? handle.resolve(project) : handle)
+      .find((item) => item && (item.kind === K.PropertySignature || item.kind === K.PropertyDeclaration))
+    if (!declaration || (declaration.kind !== K.PropertySignature && declaration.kind !== K.PropertyDeclaration) ||
+      declaration.name?.kind !== K.Identifier || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(declaration.name.text)) {
+      return undefined
+    }
+    return { property, declaration, name: declaration.name.text }
+  })
+  if (declarations.some((declaration) => !declaration)) return undefined
+
+  const fields = declarations.map(({ property, declaration, name }) => {
+    const type = checker.typeToString(checker.getTypeOfSymbol(property))
+    goType(type, file, declaration)
+    const goName = pascalCase(name)
+    if (!goName) throw new CompileError(`query parameter property '${name}' does not produce a valid Go field name`, file, declaration)
+    return { name, goName, type, node: declaration }
+  })
+  if (new Set(fields.map((field) => field.goName)).size !== fields.length) {
+    throw new CompileError('query parameter properties produce duplicate Go struct field names', file, param)
+  }
+  return fields
+}
+
+function expressionFrom(node, source, checker, file, functionParameters = []) {
   if (node.kind === K.ArrayLiteralExpression) {
-    return { kind: 'array', elements: [...node.elements].map((element) => expressionFrom(element, source, checker, file)), node }
+    return {
+      kind: 'array',
+      elements: [...node.elements].map((element) => expressionFrom(element, source, checker, file, functionParameters)),
+      node,
+    }
+  }
+  if (node.kind === K.PropertyAccessExpression && node.expression.kind === K.Identifier) {
+    // Phase 1 maps only direct object-parameter properties to Go struct fields.
+    // Nested references are planned for Phase 3 alongside JOIN support.
+    const object = text(node.expression, source)
+    const property = text(node.name, source)
+    const parameter = functionParameters.find((item) => item.name === object && item.fields)
+    const field = parameter?.fields.find((item) => item.name === property)
+    if (!field) {
+      throw new CompileError(`property reference '${text(node, source)}' must refer to a supported query parameter`, file, node)
+    }
+    return {
+      kind: 'property',
+      object,
+      property,
+      field: field.goName,
+      name: `${object}.${property}`,
+      type: field.type,
+      node,
+    }
   }
   const value = literalValue(node, source)
   if (value.kind === 'identifier') {
+    const parameter = functionParameters.find((item) => item.name === value.name && !item.fields)
+    if (!parameter) {
+      throw new CompileError(`value identifier '${value.name}' must refer to a scalar query parameter`, file, node)
+    }
     value.type = checker.typeToString(checker.getTypeAtLocation(node))
     goType(value.type, file, node)
   }
   return value
 }
 
-function parsePredicate(columnNode, operatorNode, valueNode, source, checker, file) {
+function parsePredicate(columnNode, operatorNode, valueNode, source, checker, file, functionParameters) {
   const column = staticIdentifier(columnNode, source, file, 'WHERE column')
   const rawOperator = operatorNode.text.toLowerCase()
   const operator = operatorMap.get(rawOperator)
   if (!operator) throw new CompileError(`unsupported WHERE operator '${rawOperator}'`, file, operatorNode)
-  const value = expressionFrom(valueNode, source, checker, file)
+  if ((operator === 'in' || operator === 'not in') && valueNode.kind !== K.ArrayLiteralExpression) {
+    throw new CompileError('IN and NOT IN values must be literal arrays', file, valueNode)
+  }
+  const value = expressionFrom(valueNode, source, checker, file, functionParameters)
   if ((operator === 'in' || operator === 'not in') && value.kind === 'array' && value.elements.length === 0) {
     throw new CompileError('empty IN lists are not supported', file, valueNode)
   }
   return { kind: 'predicate', column, operator, value }
 }
 
-function parseExpressionBuilder(node, builderName, source, checker, file) {
+function parseExpressionBuilder(node, builderName, source, checker, file, functionParameters) {
   if (node.kind === K.ParenthesizedExpression) {
-    return parseExpressionBuilder(node.expression, builderName, source, checker, file)
+    return parseExpressionBuilder(node.expression, builderName, source, checker, file, functionParameters)
   }
   if (node.kind !== K.CallExpression) {
     throw new CompileError('where callback must return eb(...), eb.and([...]), or eb.or([...])', file, node)
@@ -90,32 +150,32 @@ function parseExpressionBuilder(node, builderName, source, checker, file) {
       throw new CompileError('expression builder only supports and([...]) and or([...])', file, node)
     }
     const conditions = [...node.arguments[0].elements].map((item) =>
-      parseExpressionBuilder(item, builderName, source, checker, file))
+      parseExpressionBuilder(item, builderName, source, checker, file, functionParameters))
     if (!conditions.length) throw new CompileError(`${operator} requires at least one condition`, file, node)
     return { kind: 'logical', operator, conditions }
   }
   if (node.expression.kind === K.Identifier && text(node.expression, source) === builderName && node.arguments.length === 3 &&
     node.arguments[0].kind === K.StringLiteral && node.arguments[1].kind === K.StringLiteral) {
-    return parsePredicate(node.arguments[0], node.arguments[1], node.arguments[2], source, checker, file)
+    return parsePredicate(node.arguments[0], node.arguments[1], node.arguments[2], source, checker, file, functionParameters)
   }
   throw new CompileError('unsupported expression-builder call', file, node)
 }
 
-function parseWhere(args, source, checker, file, node) {
+function parseWhere(args, source, checker, file, node, functionParameters) {
   if (args.length === 1 && args[0].kind === K.ArrowFunction) {
     const arrow = args[0]
     if (arrow.parameters.length !== 1 || arrow.parameters[0].name.kind !== K.Identifier || arrow.body.kind === K.Block) {
       throw new CompileError('where callback must be an expression arrow with one identifier parameter', file, arrow)
     }
-    return parseExpressionBuilder(arrow.body, text(arrow.parameters[0].name, source), source, checker, file)
+    return parseExpressionBuilder(arrow.body, text(arrow.parameters[0].name, source), source, checker, file, functionParameters)
   }
   if (args.length === 2 && args[0].kind === K.StringLiteral) {
     const column = staticIdentifier(args[0], source, file, 'WHERE column')
-    const value = expressionFrom(args[1], source, checker, file)
+    const value = expressionFrom(args[1], source, checker, file, functionParameters)
     return { kind: 'predicate', column, operator: value.kind === 'null' ? 'is' : '=', value }
   }
   if (args.length === 3 && args[0].kind === K.StringLiteral && args[1].kind === K.StringLiteral) {
-    return parsePredicate(args[0], args[1], args[2], source, checker, file)
+    return parsePredicate(args[0], args[1], args[2], source, checker, file, functionParameters)
   }
   throw new CompileError('where must use static column/operator arguments or an expression-builder callback', file, node)
 }
@@ -171,9 +231,22 @@ function analyzeFunction(fn, source, checker, project, file) {
       if (param.name.kind !== K.Identifier) throw new CompileError('destructured parameters are not supported', file, param)
       const paramName = text(param.name, source)
       const type = checker.typeToString(checker.getTypeAtLocation(param.name))
-      goType(type, file, param)
-      return { name: paramName, type, node: param }
+      try {
+        goType(type, file, param)
+        return { name: paramName, type, node: param }
+      } catch (error) {
+        const fields = inputStructFields(param, checker, project, file)
+        if (!fields) throw error
+        return {
+          name: paramName,
+          type,
+          structName: `${pascalCase(name)}${pascalCase(paramName)}`,
+          fields,
+          node: param,
+        }
+      }
     })
+  validateGoQueryParameterNames(functionParameters, file)
   const returns = []
   fn.body?.forEachChild(function findReturns(node) {
     if (node.kind === K.ReturnStatement && node.expression) returns.push(node.expression)
@@ -233,7 +306,7 @@ function analyzeFunction(fn, source, checker, project, file) {
         query.selectAll = true
         break
       case 'where': {
-        query.conditions.push(parseWhere(args, source, checker, file, call.node))
+        query.conditions.push(parseWhere(args, source, checker, file, call.node, functionParameters))
         break
       }
       case 'orderBy': {
@@ -248,7 +321,7 @@ function analyzeFunction(fn, source, checker, project, file) {
       case 'limit':
       case 'offset': {
         if (args.length !== 1) throw new CompileError(`${call.method} requires one value`, file, call.node)
-        query[call.method] = expressionFrom(args[0], source, checker, file)
+        query[call.method] = expressionFrom(args[0], source, checker, file, functionParameters)
         break
       }
       case 'execute':
@@ -258,7 +331,6 @@ function analyzeFunction(fn, source, checker, project, file) {
     }
   }
   if (!query.table || (!query.columns.length && !query.selectAll)) throw new CompileError('query requires selectFrom() and select([...]) or selectAll()', file, fn)
-  if (!query.conditions.length) throw new CompileError('Phase 1 queries must include at least one WHERE condition', file, fn)
 
   const awaited = checker.getAwaitedType(checker.getTypeAtLocation(expression))
   const rowType = checker.getTypeArguments(awaited)[0]
@@ -284,10 +356,35 @@ function analyzeFunction(fn, source, checker, project, file) {
     })
   }
   const fieldNames = query.resultColumns.map((column) => pascalCase(column.name))
+  if (fieldNames.some((fieldName) => !fieldName)) {
+    throw new CompileError('selected columns do not produce valid Go struct field names', file, expression)
+  }
   if (new Set(fieldNames).size !== fieldNames.length) {
     throw new CompileError('selected columns produce duplicate Go struct field names', file, expression)
   }
   return query
+}
+
+function validateGeneratedGoDeclarations(queries, file) {
+  const declarations = new Map()
+  const declare = (name, kind, node) => {
+    if (!/^[A-Z][A-Za-z0-9_]*$/.test(name)) {
+      throw new CompileError(`generated ${kind} name '${name}' is not a valid Go identifier`, file, node)
+    }
+    const previous = declarations.get(name)
+    if (previous) {
+      throw new CompileError(`generated Go identifier '${name}' is shared by ${previous} and ${kind}`, file, node)
+    }
+    declarations.set(name, kind)
+  }
+  for (const query of queries) {
+    const functionName = pascalCase(query.name)
+    declare(functionName, `function '${query.name}'`, query.node)
+    declare(`${functionName}Row`, `result type for '${query.name}'`, query.node)
+    for (const parameter of query.functionParameters) {
+      if (parameter.structName) declare(parameter.structName, `parameter type for '${query.name}'`, parameter.node)
+    }
+  }
 }
 
 export function compileFile(inputFile, options = {}) {
@@ -320,6 +417,7 @@ export function compileFile(inputFile, options = {}) {
     }
   })
   if (!functions.length) throw new CompileError('no exported function query found', file, source)
+  validateGeneratedGoDeclarations(functions, file)
   return functions.map((query) => {
     const generated = generateSQL(query)
     const code = generateGo(query, generated, file, { packageName })

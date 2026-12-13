@@ -12,6 +12,36 @@ const goKeywords = new Set([
   'func', 'go', 'goto', 'if', 'import', 'interface', 'map', 'package', 'range', 'return', 'select',
   'struct', 'switch', 'type', 'var',
 ])
+const generatedGoParameterNames = new Set(['ctx', 'db', 'rows', 'err', 'result'])
+
+export function goIdentifier(name) {
+  return name.replace(/[^a-zA-Z0-9_]/g, '_')
+}
+
+export function validateGoQueryParameterNames(parameters, file) {
+  const seen = new Map()
+  for (const parameter of parameters) {
+    const name = goIdentifier(parameter.name)
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '_') {
+      throw new CompileError(`query parameter '${parameter.name}' does not produce a usable Go identifier`, file, parameter.node)
+    }
+    if (goKeywords.has(name)) {
+      throw new CompileError(`query parameter '${parameter.name}' maps to reserved Go keyword '${name}'`, file, parameter.node)
+    }
+    if (generatedGoParameterNames.has(name)) {
+      throw new CompileError(`query parameter '${parameter.name}' conflicts with generated Go identifier '${name}'`, file, parameter.node)
+    }
+    const previous = seen.get(name)
+    if (previous) {
+      throw new CompileError(
+        `query parameters '${previous.name}' and '${parameter.name}' map to the same Go identifier '${name}'`,
+        file,
+        parameter.node,
+      )
+    }
+    seen.set(name, parameter)
+  }
+}
 
 export function validateGoPackageName(name, file) {
   if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '_' || goKeywords.has(name)) {

@@ -1,6 +1,6 @@
 # kysely-to-go
 
-`kysely-to-go` is an early-stage compiler prototype. It reads a restricted, statically defined subset of Kysely queries from TypeScript and generates Go source that runs the query with `database/sql`.
+`kysely-to-go` compiles TypeScript functions with a `db` parameter and a supported Kysely query into Go functions that run the query with `database/sql`. Each eligible function in an input file is generated as a Go function.
 
 TypeScript, its compiler API, and Kysely are used during analysis and code generation. Generated Go code does not require a JavaScript or Node.js runtime.
 
@@ -46,7 +46,7 @@ gofmt -w ./internal/queries/*.go
 go build ./...
 ```
 
-The generated functions accept `context.Context`, `*sql.DB`, and the TypeScript query function's parameters. The application supplies and opens its own PostgreSQL driver and `*sql.DB`.
+The generated functions accept `context.Context`, `*sql.DB`, and the TypeScript query function's parameters. Scalar parameters remain individual Go arguments. Object parameters become function-scoped Go structs; for example, the `params` argument of `findUsers` becomes `FindUsersParams`. The application supplies and opens its own PostgreSQL driver and `*sql.DB`.
 
 ## TypeScript input
 
@@ -96,7 +96,8 @@ The generated Go function uses `QueryContext`, scans the selected fields into a 
 - `selectFrom('table')`
 - `select(['column', ...])`, including simple `column as alias` entries
 - `selectAll()` for a single table
-- `where(column, operator, value)` and two-argument equality conditions
+- `where(column, operator, value)` and two-argument equality conditions; `WHERE` is optional
+- Scalar query parameters and simple object parameters referenced as `params.field`; object parameters generate a Go struct named from the query function and parameter
 - Chained `.where()` calls, which combine with `AND`
 - Expression-builder callbacks using `eb(...)`, `eb.and([...])`, and `eb.or([...])`, including nested groups
 - Operators: `=`, `!=`, `<>`, `>`, `>=`, `<`, `<=`, `like`, `ilike`, `is`, `is not`, `in`, and `not in`
@@ -108,14 +109,22 @@ Identifiers in generated SQL are double-quoted. Table names, column names, and a
 
 The supported TypeScript-to-Go value mappings are `string` to `string`, `boolean` to `bool`, and `number` to `int64`. For `selectAll()`, the Go scan order follows the column declaration order in the TypeScript database schema; that order must match the database table's column order.
 
+## Phase 1 input contract
+
+Phase 1 accepts static Kysely query chains and values supplied as scalar parameters, direct properties of object parameters, or supported literals. Arithmetic expressions and function calls are intentionally outside the accepted TypeScript input language and are rejected during compilation.
+
+Nested property references are planned for Phase 3 together with JOIN support.
+
 ## Current limitations
 
-- PostgreSQL integration has not been run against a real server.
-- Value expressions are limited to identifiers and string, numeric, boolean, or `null` literals. Arithmetic, property access, and function calls are rejected.
+- PostgreSQL integration has been verified against a real server for both scalar arguments and generated object-parameter structs.
+- Object query parameters must have simple declared properties, each with a Phase 1 Go type mapping. Optional or unsupported properties are rejected.
+- Query parameter names must map to unique Go identifiers and cannot use Go keywords or names reserved by the generated function body.
+- Generated Go declaration collisions are compile errors. Output-file name collisions are reported before files are written.
 - `IN` and `NOT IN` values must be literal arrays; array variables are not supported.
 - Identifier names must match `[A-Za-z_][A-Za-z0-9_]*`. Schema-qualified names, table aliases, and names containing spaces, punctuation, or Unicode are not supported.
 - `selectAll()` takes no arguments and cannot be combined with explicit `select()` calls.
-- WHERE callbacks must be concise expression-bodied arrow functions. Block callbacks and dynamic query branching are not supported.
+- WHERE callbacks must be concise expression-bodied arrow functions. Block callbacks and dynamic query branching are planned for Phase 3.
 - Joins, aggregates, subqueries, and non-SELECT statements are outside the current implementation.
 - Nullable, date, decimal, and other non-listed Go type mappings are not supported.
 
@@ -129,7 +138,7 @@ Run the Node.js test suite with:
 npm test
 ```
 
-The Node.js tests cover TypeScript AST/type analysis, SQL generation, parameter ordering, logical conditions, aliases, `selectAll()`, empty `IN` rejection, and Kysely `.compile()` comparisons. They do not connect to a PostgreSQL server.
+The Node.js tests cover TypeScript AST/type analysis, SQL generation, parameter ordering, logical conditions, aliases, `selectAll()`, object parameter property references, Kysely `.compile()` comparisons, and compile-time rejection of expressions outside the Phase 1 grammar, along with other unsupported forms such as array variables in `IN`, block callbacks, joins, and unsupported result types. They do not connect to a PostgreSQL server.
 
 To run the generated query against the local PostgreSQL 19 container, start the Compose service and run:
 

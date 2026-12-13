@@ -56,4 +56,16 @@ func TestGeneratedFindUsersAgainstPostgres(t *testing.T) {
 	if got[0].ID != 1 || got[0].Name != "Ada" || got[1].ID != 3 || got[1].Name != "Grace" {
 		t.Fatalf("FindUsers returned unexpected rows: %#v", got)
 	}
+
+	filtered, err := FindUsersByFilter(ctx, db, FindUsersByFilterParams{
+		MinAge:     30,
+		PageSize:   1,
+		PageOffset: 1,
+	})
+	if err != nil {
+		t.Fatalf("execute generated query with parameter struct: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].ID != 3 || filtered[0].Name != "Grace" {
+		t.Fatalf("FindUsersByFilter returned unexpected rows: %#v", filtered)
+	}
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseArgs } from '../src/cli.mjs'
+import { generatedFileNames, parseArgs } from '../src/cli.mjs'
 
 test('CLI accepts --package and defaults to generated', () => {
   assert.deepEqual(parseArgs(['queries.ts', '--package', 'domainqueries']), {
@@ -21,4 +21,14 @@ test('CLI accepts --package alongside --out', () => {
     output: 'out',
     packageName: 'store',
   })
+})
+
+test('CLI rejects query names that map to the same lowercased output filename', () => {
+  assert.throws(
+    () => generatedFileNames('queries.ts', [
+      { query: { name: 'listUsers' } },
+      { query: { name: 'listusers' } },
+    ]),
+    /functions 'listUsers' and 'listusers' produce colliding Go output file names/,
+  )
 })

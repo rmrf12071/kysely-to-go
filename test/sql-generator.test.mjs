@@ -6,12 +6,12 @@ test('quotes identifiers and emits PostgreSQL bind parameters in SQL order', () 
   assert.equal(quoteIdentifier('user"data'), '"user""data"')
   const query = {
     table: 'users',
-    columns: ['id', 'name'],
-    predicates: [
-      { column: 'age', operator: '>', value: { kind: 'identifier', name: 'minAge' } },
-      { column: 'name', operator: '=', value: { kind: 'identifier', name: 'name' } },
+    columns: [{ name: 'id' }, { name: 'name' }],
+    selectAll: false,
+    conditions: [
+      { kind: 'predicate', column: 'age', operator: '>', value: { kind: 'identifier', name: 'minAge' } },
+      { kind: 'predicate', column: 'name', operator: '=', value: { kind: 'identifier', name: 'name' } },
     ],
-    predicateJoin: 'and',
     orderBy: [{ column: 'id', direction: 'desc' }],
     limit: { kind: 'identifier', name: 'count' },
     offset: { kind: 'literal', value: 5 },

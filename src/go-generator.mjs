@@ -13,9 +13,9 @@ function goValue(expression) {
 export function generateGo(query, generated, file, options = {}) {
   const packageName = validateGoPackageName(options.packageName ?? 'generated', file)
   const resultName = `${pascalCase(query.name)}Row`
-  const fields = query.columns.map((column, index) => {
-    const type = goType(query.columnTypes[index], file, query.node)
-    return { name: pascalCase(column), type }
+  const fields = query.resultColumns.map((column) => {
+    const type = goType(column.type, file, query.node)
+    return { name: pascalCase(column.name), type }
   })
   const args = query.functionParameters.map((parameter) => `${goName(parameter.name)} ${goType(parameter.type, file, parameter.node)}`)
   const argsText = ['ctx context.Context', 'db *sql.DB', ...args].join(', ')

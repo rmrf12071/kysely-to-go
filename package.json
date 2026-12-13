@@ -1,0 +1,11 @@
+{
+  "devDependencies": {
+    "kysely": "0.29.9",
+    "typescript": "7.1.1-rc"
+  },
+  "scripts": {
+    "poc:analyze": "node poc/analyze.mjs",
+    "poc:query": "node poc/query.mts",
+    "poc:generate": "node poc/generate.mjs"
+  }
+}

@@ -14,7 +14,7 @@ SQL generation is compared with Kysely's `.compile()` output. The optional Postg
 
 - Node.js 24
 - Go 1.27 for formatting and building generated Go
-- TypeScript 7.1 RC and Kysely 0.29.9 (installed from the lockfile)
+- TypeScript 7.1.2 and Kysely 0.29.9 (installed from the lockfile)
 
 Install the JavaScript dependencies and run the tests:
 
